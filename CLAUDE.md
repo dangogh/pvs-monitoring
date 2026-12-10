@@ -25,7 +25,7 @@ These rules apply to all changes in this repository.
 
 - Commit messages follow the existing style: `fix(scope): summary`, `add: ...`, `build(deps): ...`. Short imperative summary, body only when the why isn't obvious.
 - Never commit build artifacts or local files: the repo-root `sqlite3` binary, `coverage.out`, `bin/`, `dist/`, `config.yaml`, scratch SVG/CSV files. Check `git status` first and list anything untracked that you did not create in this session.
-- After any change merged to `main`, bump the version in `debian/changelog` (via `dch`). A repeated version number will not upgrade on the Raspberry Pi.
+- Versions come from git tags, not `debian/changelog`: the package build (`make deb`) writes the changelog entry itself with `dch`, so don't bump or commit it by hand. To release, run the **Bump Version** workflow, which tags and builds. It defaults to `patch`; choose `minor` for new features or changed behavior. A repeated version number will not upgrade on the Raspberry Pi.
 
 ### Times
 
@@ -50,7 +50,7 @@ These rules apply to all changes in this repository.
 - **Back up SQLite with `sqlite3` (`.backup` or `VACUUM INTO`), never with `cp`** while the daemon is writing. WAL mode means a file copy can be inconsistent.
 - Package installs must not break reinstall or upgrade. Do not ship files that `postinst` writes under `/etc` (see the dead-man switch section). Test reinstall after removing `/etc/pvs-monitor`.
 - Use `install.sh` or the deb package for the Pi. Do not hand-edit files on the Pi and expect them to survive an upgrade.
-- **Releases reach installed systems automatically.** Installed systems auto-update when a new version is published, so a published release can reach hosts that are not the one being worked on. Before tagging, building a release, or changing `debian/changelog` for release, confirm the change is tested and intended, and get maintainer sign-off. Never publish a release as a test. Each release must have a new version number, since the updater skips a version it has already installed.
+- **Releases reach installed systems automatically.** Installed systems auto-update when a new version is published, so a published release can reach hosts that are not the one being worked on. Before tagging, running **Bump Version**, or building a release, confirm the change is tested and intended, and get maintainer sign-off. Never publish a release as a test. Each release must have a new version number, since the updater skips a version it has already installed.
 - Because of auto-update, changes that touch config formats, the database schema, or the service restart path need a migration that works on existing installs, and must be called out in the final report.
 
 ### Tests
