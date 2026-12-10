@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { resolveRange, buildChartOptions, computeShift } from '../../cmd/pvs-ui/static/js/overview.js';
+import { resolveRange, buildChartOptions, computeShift, initOverview, loadRange } from '../../cmd/pvs-ui/static/js/overview.js';
 import { state } from '../../cmd/pvs-ui/static/js/state.js';
 
 // Fix "now" so date-math tests are deterministic.
@@ -337,5 +337,62 @@ describe('computeShift — custom/default (shift by duration)', () => {
     const r = computeShift('custom', since, until, +1);
     expect(r.since).toBe(since + 3 * DAY);
     expect(r.until).toBe(until + 3 * DAY);
+  });
+});
+
+describe('From/To pickers', () => {
+  const sec = s => new Date(s) / 1000;
+
+  beforeEach(() => {
+    const card = id => '<div><span id="' + id + '"></span></div>';
+    document.body.innerHTML =
+      '<select id="range-select"><option value="custom"></option><option value="lifetime"></option></select>' +
+      '<div id="custom-range"><input type="datetime-local" id="custom-since">' +
+      '<input type="datetime-local" id="custom-until"><button id="apply-custom"></button></div>' +
+      '<button id="prev-range"></button><span id="nav-period"></span><button id="next-range"></button>' +
+      '<div id="chart-container"><div id="chart"></div></div><div id="no-data"></div><div id="status"></div>' +
+      card('sum-solar') + card('sum-load') + card('sum-avg') +
+      '<div id="sum-net-card"><span id="sum-net"></span><span id="sum-net-label"></span>' +
+      '<span id="sum-net-arrow"></span><span class="summary-unit"></span></div>';
+    const summary = { solar_kwh: 0, load_kwh: 0, net_kwh: 0, avg_solar_kw: 0 };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ summary, series: [], earliest_at: '2024-06-18T22:27:00' }),
+    }));
+    state.isLive = false;
+    initOverview();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    state.isLive = true;
+    state.currentRange = 'today';
+  });
+
+  const value = id => document.getElementById(id).value;
+  const loaded = () => vi.waitFor(() => expect(document.querySelector('.loading-overlay')).toBeNull());
+
+  async function apply(since, until) {
+    document.getElementById('custom-since').value = since;
+    document.getElementById('custom-until').value = until;
+    document.getElementById('apply-custom').click();
+    await loaded();
+  }
+
+  it.each([
+    ['entirely before the first reading', '2024-06-05T00:00', '2024-06-06T00:00'],
+    ['straddling the first reading', '2024-06-18T00:00', '2024-06-19T00:00'],
+    ['after the first reading', '2024-06-20T00:00', '2024-06-21T00:00'],
+  ])('Apply keeps the entered range when it is %s', async (_, since, until) => {
+    await apply(since, until);
+    expect(value('custom-since')).toBe(since);
+    expect(value('custom-until')).toBe(until);
+    expect(fetch.mock.calls[0][0]).toContain('since=' + sec(since) + '&until=' + sec(until));
+  });
+
+  it('Lifetime still starts at the first reading', async () => {
+    state.currentRange = 'lifetime';
+    await loadRange('lifetime');
+    expect(value('custom-since')).toBe('2024-06-18T22:27');
   });
 });

@@ -641,7 +641,12 @@ export async function fetchAndRender(since, until, label, rangeName) {
       _compareToken++; // invalidate any comparison fetch still in flight
       updateComparison(null, null);
     }
-    const chartSince = data.earliest_at ? Math.max(since, Math.floor(new Date(data.earliest_at) / 1000)) : since;
+    // Start named ranges where the data starts, if that falls inside them. A
+    // Custom range is what the user asked for, so it is never moved. (Lifetime
+    // is since=0, and returns here as 'custom' after a visit to the Map tab.)
+    const earliest = data.earliest_at ? Math.floor(new Date(data.earliest_at) / 1000) : since;
+    const clamp = (rangeName !== 'custom' || since === 0) && earliest > since && earliest < until;
+    const chartSince = clamp ? earliest : since;
     // Only recompute the label when the data clamped the start (chartSince !=
     // since) — e.g. Lifetime reaching back before any data exists — where the
     // exact clamped instant is worth showing. Otherwise keep the label already
