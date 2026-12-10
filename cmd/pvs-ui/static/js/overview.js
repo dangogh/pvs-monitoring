@@ -14,6 +14,25 @@ function toggleCreateEventButton(show) {
   if (!show) pendingSelection = null;
 }
 
+// Make a chart drag selection (ms since epoch) the active Custom range, so the
+// range controls, summary cards and data resolution all follow it. Rounded out
+// to whole minutes to match what the From/To pickers can hold.
+export async function selectRange(minMs, maxMs) {
+  const since = Math.floor(minMs / 60_000) * 60_000;
+  const until = Math.max(Math.ceil(maxMs / 60_000) * 60_000, since + 60_000);
+
+  state.isLive = false;
+  state.currentRange = 'custom';
+  const rangeSelect = document.getElementById('range-select');
+  if (rangeSelect) rangeSelect.value = 'custom';
+
+  // False if the load failed (the chart still shows the old range) or the user
+  // moved to another range while it was in flight.
+  if (!await loadRange('custom', since, until)) return;
+  pendingSelection = { min: since, max: until };
+  toggleCreateEventButton(true);
+}
+
 // ── Current reading ───────────────────────────────────────────
 export function updateCurrent(c) {
   if (!c) return;
@@ -224,25 +243,11 @@ export function buildChartOptions(series, rangeLabel, since, until, events = [])
       animation: false,
       zoomType: 'x',
       events: {
+        // A drag picks a new time range rather than only zooming the axis.
         selection: function (event) {
-          if (event.resetSelection) {
-            toggleCreateEventButton(false);
-            return true;
-          }
           const axis = event.xAxis && event.xAxis[0];
-          if (axis) {
-            pendingSelection = { min: axis.min, max: axis.max };
-            toggleCreateEventButton(true);
-          }
-          return true;
-        },
-      },
-      resetZoomButton: {
-        theme: {
-          fill: '#1e293b',
-          stroke: '#334155',
-          style: { color: '#f1f5f9' },
-          states: { hover: { fill: '#334155' } },
+          if (axis) selectRange(axis.min, axis.max);
+          return false; // the reload redraws the chart; no client-side zoom
         },
       },
     },
@@ -473,7 +478,6 @@ export function renderChart(series, rangeLabel, since, until, rangeName, events 
   }
 
   if (state.chart) { try { state.chart.destroy(); } catch (_) {} state.chart = null; }
-  toggleCreateEventButton(false);
   state.chart = Highcharts.chart('chart', buildChartOptions(smoothed, rangeLabel, since, until, events));
   state.chartRangeName = rangeName || null;
 }
@@ -605,8 +609,15 @@ function shiftLabel(name, since, until) {
 // Guards the async historical-comparison fetch against a stale response
 // landing after the user has already switched ranges again.
 let _compareToken = 0;
+// Likewise for the chart data itself, e.g. a Live refresh still in flight when
+// a drag selection replaces the range.
+let _fetchToken = 0;
 
+// Resolves true only if this range ended up on screen: false on a failed load
+// or when a newer request replaced this one.
 export async function fetchAndRender(since, until, label, rangeName) {
+  const fetchToken = ++_fetchToken;
+  toggleCreateEventButton(false); // any earlier selection is no longer on screen
   const container = document.getElementById('chart-container');
   const overlay = document.createElement('div');
   overlay.className = 'loading-overlay';
@@ -617,6 +628,7 @@ export async function fetchAndRender(since, until, label, rangeName) {
     const resp = await fetch(url);
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
+    if (fetchToken !== _fetchToken) return false;
 
     updateCurrent(data.current);
     updateSummary(data.summary, label);
@@ -645,8 +657,10 @@ export async function fetchAndRender(since, until, label, rangeName) {
     // Offer smoothing windows appropriate to the span now on screen.
     updateSmoothingOptions(chartSince, until);
     renderChart(data.series, label, chartSince, until, rangeName, state.maintenanceEvents);
+    return true;
   } catch (e) {
     document.getElementById('status').textContent = 'Error: ' + e.message;
+    return false;
   } finally {
     overlay.remove();
   }
@@ -659,7 +673,7 @@ export async function loadRange(name, customSince, customUntil) {
   state.lastUntil = until;
   updateNavButtons(label);
   if (!state.isLive) syncPickers(since, until);
-  await fetchAndRender(since, until, label, name);
+  return fetchAndRender(since, until, label, name);
 }
 
 export async function refreshCurrent() {

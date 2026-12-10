@@ -174,18 +174,48 @@ describe('buildChartOptions', () => {
     expect(opts.exporting.enabled).toBe(false);
   });
 
-  it('selection handler shows the create-event button and allows default zoom', () => {
-    document.body.innerHTML = '<button id="create-event-btn" hidden></button>';
-    const opts = buildChartOptions(series, 'Today', 0, 1);
-    const result = opts.chart.events.selection({ xAxis: [{ min: 500, max: 800 }] });
-    expect(result).toBe(true);
+  // Drags 90.5s–200s on a Live chart, with the reload answered by `response`.
+  async function dragWith(response) {
+    const card = id => '<div><span id="' + id + '"></span></div>';
+    document.body.innerHTML =
+      '<select id="range-select"><option value="live" selected></option><option value="custom"></option></select>' +
+      '<button id="create-event-btn" hidden></button><div id="chart-container"><div id="chart"></div></div>' +
+      '<div id="no-data"></div><div id="status"></div>' +
+      card('sum-solar') + card('sum-load') + card('sum-avg') +
+      '<div id="sum-net-card"><span id="sum-net"></span><span id="sum-net-label"></span>' +
+      '<span id="sum-net-arrow"></span><span class="summary-unit"></span></div>';
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal('fetch', fetchMock);
+    state.isLive = true;
+    const opts = buildChartOptions(series, 'Today', 0, 1000);
+    const result = opts.chart.events.selection({ xAxis: [{ min: 90_500, max: 200_000 }] });
+    // Wait for the load to finish (its spinner is removed) and its continuation.
+    await vi.waitFor(() => expect(document.querySelector('.loading-overlay')).toBeNull());
+    await new Promise(resolve => setTimeout(resolve));
+    return { result, fetchMock };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    state.isLive = true;
+    state.currentRange = 'today';
+  });
+
+  it('selection handler switches to a custom range instead of zooming', async () => {
+    const summary = { solar_kwh: 1, load_kwh: 2, net_kwh: 1, avg_solar_kw: 1 };
+    const { result, fetchMock } = await dragWith({ ok: true, json: async () => ({ summary, series: [] }) });
+    expect(result).toBe(false);
+    expect(state.isLive).toBe(false);
+    expect(state.currentRange).toBe('custom');
+    expect(document.getElementById('range-select').value).toBe('custom');
+    // Rounded outward to whole minutes.
+    expect(fetchMock.mock.calls[0][0]).toContain('since=60&until=240');
     expect(document.getElementById('create-event-btn').hidden).toBe(false);
   });
 
-  it('selection handler hides the create-event button on zoom reset', () => {
-    document.body.innerHTML = '<button id="create-event-btn"></button>';
-    const opts = buildChartOptions(series, 'Today', 0, 1);
-    opts.chart.events.selection({ resetSelection: true });
+  it('does not offer to log an event when the selected range fails to load', async () => {
+    await dragWith({ ok: false, status: 500 });
+    expect(document.getElementById('status').textContent).toBe('Error: HTTP 500');
     expect(document.getElementById('create-event-btn').hidden).toBe(true);
   });
 });
