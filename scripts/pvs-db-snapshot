@@ -1,0 +1,54 @@
+#!/bin/sh
+# Consistent snapshot of the live WAL database to a world-readable copy.
+#
+# Uses VACUUM INTO, which reads the database inside one read transaction and
+# writes a compact copy. In WAL mode that is a consistent point-in-time image
+# while pvs-monitor keeps writing, and unlike sqlite3's ".backup" it never
+# restarts when another connection writes mid-copy. The ".backup" version
+# produced two copies that ran for 11h and 3h on 2026-12-15/16 while the lock
+# errors it caused stopped device data being saved (heartbeat DOWN notices).
+# The version before that cp'd the db, -wal and -shm at different instants and
+# produced a torn copy that failed PRAGMA integrity_check (2026-12-13).
+#
+# Only one snapshot runs at a time: a second caller exits with an error
+# instead of piling a second large read on the database.
+#
+# Target is /var/tmp (real disk), not /tmp: /tmp is a 3.9G tmpfs on this host and
+# the database passed 3 GB in Dec 2026, so a /tmp snapshot burns that much RAM.
+#
+# SRC, DST, LOCK and SQLITE3 can be overridden for testing.
+set -eu
+
+SRC="${SRC:-/var/lib/pvs-monitor/readings.db}"
+DST="${DST:-/var/tmp/readings.db}"
+LOCK="${LOCK:-/run/lock/pvs-db-snapshot.lock}"
+SQLITE3="${SQLITE3:-/usr/bin/sqlite3}"
+
+# sqlite3 silently creates an empty database for a missing path, which would
+# then replace the last good snapshot.
+[ -f "$SRC" ] || { echo "pvs-db-snapshot: $SRC does not exist" >&2; exit 1; }
+
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK"
+    flock -n 9 || { echo "pvs-db-snapshot: another snapshot is already running" >&2; exit 1; }
+fi
+
+# Build the copy inside a private temporary directory next to DST, then rename
+# it into place: readers never see a half-written DST, and a failed run leaves
+# the previous snapshot alone. VACUUM INTO needs a target that does not exist,
+# so the file is a fresh name inside the directory rather than a mktemp file.
+WORK=$(mktemp -d "$DST.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+TMP="$WORK/copy"
+
+"$SQLITE3" "$SRC" ".timeout 30000" "VACUUM INTO '$TMP'"
+
+# Refuse to publish a copy that has no readings (never replace a good snapshot
+# with an empty one).
+"$SQLITE3" "$TMP" "SELECT 1 FROM readings LIMIT 1;" | grep -q 1 \
+    || { echo "pvs-db-snapshot: copy has no readings; keeping the previous snapshot" >&2; exit 1; }
+
+# The copy is a self-contained single file (no -wal/-shm needed to read it).
+chmod 644 "$TMP"
+rm -f "$DST-wal" "$DST-shm" "$DST-journal"
+mv -f "$TMP" "$DST"
